@@ -251,6 +251,9 @@ return view.extend({
 		o.depends('tls_server', '1');
 		o.depends('doh_server', '1');
 
+		o = s.taboption('advanced', form.Flag, 'mdns_lookup', _('Resolve names with mDNS'));
+		o.default = o.disabled;
+
 		// Support IPV6;
 		o = s.taboption("advanced", form.Flag, "ipv6_server", _("IPV6 Server"), _("Enable IPV6 DNS Server"));
 		o.rmempty = false;
@@ -378,6 +381,11 @@ return view.extend({
 			_("Additional server args, refer to the help description of the bind option."))
 		o.default = ""
 		o.rempty = true
+
+		o = s.taboption('advanced', form.DynamicList, 'hosts_files', _('Additional hosts files'));
+		for (const file of uci.sections('smartdns', 'download-file'))
+			if (file.type === 'other' && file.name)
+				o.value(file.name);
 
 		// include config
 		download_files = uci.sections('smartdns', 'download-file');
@@ -602,6 +610,7 @@ return view.extend({
 		// Proxy server settings;
 		///////////////////////////////////////
 		o = s.taboption("proxy", form.Value, "proxy_server", _("Proxy Server"), _("Proxy Server URL, format: [socks5|http]://user:pass@ip:port."));
+		const proxyOption = o;
 		o.datatype = 'string';
 		o.validate = function (section_id, value) {
 			if (value == "") {
@@ -690,6 +699,13 @@ return view.extend({
 		o.depends({ enable_audit_log: '1', audit_log_output_mode: 'file' });
 
 		////////////////
+		o = s.taboption('custom', form.DummyValue, '_view_log', _('Log viewer'),
+			_('Viewing and clearing log files requires a path under /var/log/smartdns.'));
+		o.depends('log_output_mode', 'file');
+		o.renderWidget = () => E('a', {
+			'href': L.url('admin/services/smartdns/log')
+		}, _('View log'));
+
 		// Upstream servers;
 		////////////////
 		s = m.section(form.GridSection, "server", _("Upstream Servers"),
@@ -850,13 +866,14 @@ return view.extend({
 				return true;
 			}
 
-			const proxy_server = uci.sections("smartdns", "smartdns")[0].proxy_server;
+			const settings = uci.sections('smartdns', 'smartdns')[0];
+			const proxy = settings && (proxyOption.formvalue(settings['.name']) ?? settings.proxy_server);
 			const server_type = this.section.formvalue(section_id, "type");
-			if (proxy_server == "" || proxy_server == undefined) {
+			if (!proxy) {
 				return _("Please set proxy server first.");
 			}
 
-			if ((server_type == "udp" || server_type == "quic" || server_type == "h3") && !proxy_server.match(/^(socks5):\/\//)) {
+			if ((server_type == "udp" || server_type == "quic" || server_type == "h3") && !proxy.startsWith('socks5://')) {
 				return _("UDP, DoQ and DoH3 upstreams require a SOCKS5 proxy.");
 			}
 
@@ -874,6 +891,75 @@ return view.extend({
 			_("Additional Args for upstream dns servers"))
 		o.default = ""
 		o.rempty = true
+		o.modalonly = true;
+
+		////////////////
+		s = m.section(form.GridSection, 'client-rule', _('Client rules'));
+		s.anonymous = true;
+		s.addremove = true;
+
+		o = s.option(form.Flag, 'enabled', _('Enable'));
+		o.default = o.disabled;
+		o.editable = true;
+
+		o = s.option(form.DynamicList, 'client_addr', _('Client addresses'));
+		o.datatype = 'or(ipaddr,macaddr)';
+		o.modalonly = true;
+
+		o = s.option(form.FileUpload, 'client_addr_file', _('Client address file'));
+		o.root_directory = '/etc/smartdns/ip-set';
+		o.modalonly = true;
+
+		o = s.option(form.Value, 'server_group', _('Server Group'));
+		o.datatype = 'hostname';
+		for (const group of groupnames)
+			o.value(group);
+
+		o = s.option(form.Value, 'speed_check_mode', _('Speed Check Mode'));
+		o.placeholder = _('default');
+		o.value('none', _('None'));
+		o.value('ping,tcp:80,tcp:443');
+		o.value('tcp-syn:80,tcp-syn:443,ping');
+		o.validate = validateSpeedCheckMode;
+		o.modalonly = true;
+
+		o = s.option(form.Flag, 'dualstack_ip_selection', _('Dual-stack IP Selection'));
+		o.default = o.disabled;
+		o.modalonly = true;
+
+		o = s.option(form.FileUpload, 'block_domain_set_file', _('Blocked domains file'));
+		o.root_directory = '/etc/smartdns/domain-set';
+		o.modalonly = true;
+
+		s = m.section(form.GridSection, 'ip-rule', _('IP rules'));
+		s.anonymous = true;
+		s.addremove = true;
+
+		o = s.option(form.Flag, 'enabled', _('Enable'));
+		o.default = o.disabled;
+		o.editable = true;
+
+		o = s.option(form.DynamicList, 'ip_addr', _('IP addresses'));
+		o.datatype = 'ipaddr';
+		o.modalonly = true;
+
+		o = s.option(form.FileUpload, 'ip_set_file', _('IP set file'));
+		o.root_directory = '/etc/smartdns/ip-set';
+		o.modalonly = true;
+
+		for (const [option, title] of [
+			['whitelist_ip', _('Allow IP')],
+			['blacklist_ip', _('Block IP')],
+			['ignore_ip', _('Ignore IP')],
+			['bogus_nxdomain', _('Return NXDOMAIN')]
+		]) {
+			o = s.option(form.Flag, option, title);
+			o.default = o.disabled;
+			o.modalonly = true;
+		}
+
+		o = s.option(form.DynamicList, 'ip_alias', _('IP aliases'));
+		o.datatype = 'ipaddr';
 		o.modalonly = true;
 
 		////////////////
