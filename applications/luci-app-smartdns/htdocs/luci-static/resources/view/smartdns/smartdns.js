@@ -52,6 +52,22 @@ function smartdnsServiceStatus() {
 	]);
 }
 
+function validateSpeedCheckMode(sectionId, value) {
+	if (value === '' || value === 'none')
+		return true;
+
+	for (const mode of value.split(',')) {
+		if (mode === 'ping')
+			continue;
+
+		const match = /^(?:tcp|tcp-syn):([0-9]+)$/.exec(mode);
+		if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535)
+			return _('Speed check mode is invalid.');
+	}
+
+	return true;
+}
+
 function smartdnsRenderStatus(isRunning) {
 	let renderHTML = "";
 
@@ -173,36 +189,10 @@ return view.extend({
 		o.value("ping,tcp:443,tcp:80");
 		o.value("tcp:80,tcp:443,ping");
 		o.value("tcp:443,tcp:80,ping");
+		o.value("tcp-syn:80,tcp-syn:443,ping");
+		o.value("tcp-syn:443,tcp-syn:80,ping");
 		o.value("none", _("None"));
-		o.validate = function (section_id, value) {
-			if (value == "") {
-				return true;
-			}
-
-			if (value == "none") {
-				return true;
-			}
-
-			const check_mode = value.split(",")
-			for (let cm of check_mode) {
-				if (cm == "ping") {
-					continue;
-				}
-
-				if (cm.indexOf("tcp:") == 0) {
-					const port = cm.split(":")[1];
-					if (port == "") {
-						return _("TCP port is empty");
-					}
-
-					continue;
-				}
-
-				return _("Speed check mode is invalid.");
-			}
-
-			return true;
-		}
+		o.validate = validateSpeedCheckMode;
 
 		// response mode;
 		o = s.taboption("advanced", form.ListValue, "response_mode", _("Response Mode"),
@@ -214,10 +204,52 @@ return view.extend({
 		o.value("fastest-ip", _("Fastest IP"));
 		o.value("fastest-response", _("Fastest Response"));
 
+		o = s.taboption("advanced", form.Flag, "ddr", _("DDR"),
+			_("Enable Discovery of Designated Resolvers for enabled local DNS services."));
+		o.default = o.disabled;
+		o.rmempty = true;
+
 		// Enable TCP server;
 		o = s.taboption("advanced", form.Flag, "tcp_server", _("TCP Server"), _("Enable TCP DNS Server"));
 		o.rmempty = false;
 		o.default = o.enabled;
+
+		for (const [option, title, port] of [
+			['tls_server', _('DoT server'), '853'],
+			['doh_server', _('DoH server'), '843']
+		]) {
+			o = s.taboption('advanced', form.Flag, option, title);
+			o.default = o.disabled;
+			o.rmempty = true;
+
+			o = s.taboption('advanced', form.Value, option + '_port', _('%s port').format(title));
+			o.datatype = 'port';
+			o.default = port;
+			o.retain = true;
+			o.depends(option, '1');
+		}
+
+		for (const [option, title, path, other] of [
+			['bind_cert', _('Server certificate'), '/etc/smartdns/smartdns-cert.pem', 'bind_cert_key'],
+			['bind_cert_key', _('Server private key'), '/etc/smartdns/smartdns-key.pem', 'bind_cert']
+		]) {
+			o = s.taboption('advanced', form.Value, option, title,
+				_('Leave both certificate and key empty to generate them automatically.'));
+			o.placeholder = path;
+			o.retain = true;
+			o.depends('tls_server', '1');
+			o.depends('doh_server', '1');
+			o.validate = function (sectionId, value) {
+				return Boolean(value) === Boolean(this.section.formvalue(sectionId, other)) ||
+					_('Specify both a certificate and a private key.');
+			};
+		}
+
+		o = s.taboption('advanced', form.Value, 'bind_cert_key_pass', _('Server private key password'));
+		o.password = true;
+		o.retain = true;
+		o.depends('tls_server', '1');
+		o.depends('doh_server', '1');
 
 		// Support IPV6;
 		o = s.taboption("advanced", form.Flag, "ipv6_server", _("IPV6 Server"), _("Enable IPV6 DNS Server"));
@@ -517,6 +549,10 @@ return view.extend({
 				'id': 'btn_update',
 				'click': ui.createHandlerFn(this, function () {
 					return fs.exec('/etc/init.d/smartdns', ['updatefiles'])
+						.then(result => {
+							if (result.code !== 0)
+								throw new Error(result.stderr || _('Update Files failed.'));
+						})
 						.catch(function (e) { ui.addNotification(null, E('p', e.message), 'error') });
 				})
 			}, [_("Update")]);
@@ -553,6 +589,8 @@ return view.extend({
 		so = ss.option(form.ListValue, "type", _("type"), _("File Type"));
 		so.value("list", _("domain list (/etc/smartdns/domain-set)"));
 		so.value("config", _("smartdns config (/etc/smartdns/conf.d)"));
+		so.value('ip-set', _('IP set (/etc/smartdns/ip-set)'));
+		so.value('other', _('Other file (/etc/smartdns/download)'));
 		so.default = "list";
 		so.rempty = false;
 
@@ -624,11 +662,38 @@ return view.extend({
 		o.rmempty = true
 		o.placeholder = "/var/log/smartdns/smartdns.log"
 
+		for (const [option, title] of [
+			['log_output_mode', _('Log output')],
+			['audit_log_output_mode', _('Audit log output')]
+		]) {
+			o = s.taboption('custom', form.ListValue, option, title);
+			o.default = 'file';
+			o.value('file', _('File'));
+			o.value('syslog', _('System log'));
+		}
+
+		o = s.taboption('custom', form.Flag, 'enable_audit_log', _('Enable audit log'));
+		o.default = o.disabled;
+
+		o = s.taboption('custom', form.Value, 'audit_log_file', _('Audit log file'));
+		o.placeholder = '/var/log/smartdns/smartdns-audit.log';
+		o.retain = true;
+		o.depends({ enable_audit_log: '1', audit_log_output_mode: 'file' });
+
+		o = s.taboption('custom', form.Value, 'audit_log_size', _('Audit log size'));
+		o.retain = true;
+		o.depends({ enable_audit_log: '1', audit_log_output_mode: 'file' });
+
+		o = s.taboption('custom', form.Value, 'audit_log_num', _('Number of audit log files'));
+		o.datatype = 'uinteger';
+		o.retain = true;
+		o.depends({ enable_audit_log: '1', audit_log_output_mode: 'file' });
+
 		////////////////
 		// Upstream servers;
 		////////////////
 		s = m.section(form.GridSection, "server", _("Upstream Servers"),
-			_("Upstream Servers, support UDP, TCP protocol. Please configure multiple DNS servers, "
+			_("Upstream servers support UDP, TCP, DoT, DoH, DoQ and DoH3. Please configure multiple DNS servers, "
 				+ "including multiple foreign DNS servers."));
 		s.anonymous = true;
 		s.addremove = true;
@@ -659,6 +724,7 @@ return view.extend({
 		o.depends("type", "udp");
 		o.depends("type", "tcp");
 		o.depends("type", "tls");
+		o.depends("type", "quic");
 
 		// type;
 		o = s.taboption("general", form.ListValue, "type", _("DNS Server type"));
@@ -667,6 +733,8 @@ return view.extend({
 		o.value("tcp", _("tcp"));
 		o.value("tls", _("tls"));
 		o.value("https", _("https"));
+		o.value("quic", _("quic"));
+		o.value("h3", _("http3"));
 		o.default = "udp";
 		o.rempty = false;
 
@@ -710,8 +778,10 @@ return view.extend({
 		o.datatype = "string"
 		o.rempty = true
 		o.modalonly = true;
-		o.depends("type", "tls")
-		o.depends("type", "https")
+		o.depends("type", "tls");
+		o.depends("type", "https");
+		o.depends("type", "quic");
+		o.depends("type", "h3");
 
 		// certificate verify
 		o = s.taboption("advanced", form.Flag, "no_check_certificate", _("No check certificate"),
@@ -719,8 +789,10 @@ return view.extend({
 		o.rmempty = true
 		o.default = o.disabled
 		o.modalonly = true;
-		o.depends("type", "tls")
-		o.depends("type", "https")
+		o.depends("type", "tls");
+		o.depends("type", "https");
+		o.depends("type", "quic");
+		o.depends("type", "h3");
 
 		// SNI host name
 		o = s.taboption("advanced", form.Value, "host_name", _("TLS SNI name"),
@@ -729,8 +801,10 @@ return view.extend({
 		o.datatype = "hostname"
 		o.rempty = true
 		o.modalonly = true;
-		o.depends("type", "tls")
-		o.depends("type", "https")
+		o.depends("type", "tls");
+		o.depends("type", "https");
+		o.depends("type", "quic");
+		o.depends("type", "h3");
 
 		// http host
 		o = s.taboption("advanced", form.Value, "http_host", _("HTTP Host"),
@@ -739,7 +813,8 @@ return view.extend({
 		o.datatype = "hostname"
 		o.rempty = true
 		o.modalonly = true;
-		o.depends("type", "https")
+		o.depends("type", "https");
+		o.depends("type", "h3");
 
 		// SPKI pin
 		o = s.taboption("advanced", form.Value, "spki_pin", _("TLS SPKI Pinning"),
@@ -749,8 +824,10 @@ return view.extend({
 		o.datatype = "string"
 		o.rempty = true
 		o.modalonly = true;
-		o.depends("type", "tls")
-		o.depends("type", "https")
+		o.depends("type", "tls");
+		o.depends("type", "https");
+		o.depends("type", "quic");
+		o.depends("type", "h3");
 
 		// mark
 		o = s.taboption("advanced", form.Value, "set_mark", _("Marking Packets"),
@@ -779,12 +856,18 @@ return view.extend({
 				return _("Please set proxy server first.");
 			}
 
-			if (server_type == "udp" && !proxy_server.match(/^(socks5):\/\//)) {
-				return _("Only socks5 proxy support udp server.");
+			if ((server_type == "udp" || server_type == "quic" || server_type == "h3") && !proxy_server.match(/^(socks5):\/\//)) {
+				return _("UDP, DoQ and DoH3 upstreams require a SOCKS5 proxy.");
 			}
 
 			return true;
 		}
+
+		o = s.taboption("advanced", form.Flag, "fallback", _("Fallback"),
+			_("Use this upstream only when the primary upstreams fail."));
+		o.default = o.disabled;
+		o.rmempty = true;
+		o.modalonly = true;
 
 		// other args
 		o = s.taboption("advanced", form.Value, "addition_arg", _("Additional Server Args"),
@@ -1021,36 +1104,10 @@ return view.extend({
 		so.value("ping,tcp:443,tcp:80");
 		so.value("tcp:80,tcp:443,ping");
 		so.value("tcp:443,tcp:80,ping");
+		so.value("tcp-syn:80,tcp-syn:443,ping");
+		so.value("tcp-syn:443,tcp-syn:80,ping");
 		so.value("none", _("None"));
-		so.validate = function (section_id, value) {
-			if (value == "") {
-				return true;
-			}
-
-			if (value == "none") {
-				return true;
-			}
-
-			const check_mode = value.split(",")
-			for (let cm of check_mode) {
-				if (cm == "ping") {
-					continue;
-				}
-
-				if (cm.indexOf("tcp:") == 0) {
-					const port = cm.split(":")[1];
-					if (port == "") {
-						return _("TCP port is empty");
-					}
-
-					continue;
-				}
-
-				return _("Speed check mode is invalid.");
-			}
-
-			return true;
-		}
+		so.validate = validateSpeedCheckMode;
 
 		so = ss.option(form.Flag, "force_aaaa_soa", _("Force AAAA SOA"), _("Force AAAA SOA."));
 		so.rmempty = true;
