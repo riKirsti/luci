@@ -52,6 +52,16 @@ function smartdnsServiceStatus() {
 	]);
 }
 
+function preserveDefault(parse, sectionId) {
+	const current = this.cfgvalue(sectionId);
+	const next = this.formvalue(sectionId);
+
+	if (this.isActive(sectionId) && (current ?? this.default) === next)
+		return Promise.resolve();
+
+	return parse.call(this, sectionId);
+}
+
 function validateSpeedCheckMode(sectionId, value) {
 	if (value === '' || value === 'none')
 		return true;
@@ -219,6 +229,7 @@ return view.extend({
 			['doh_server', _('DoH server'), '843']
 		]) {
 			o = s.taboption('advanced', form.Flag, option, title);
+			o.parse = preserveDefault.bind(o, o.parse);
 			o.default = o.disabled;
 			o.rmempty = true;
 
@@ -252,6 +263,7 @@ return view.extend({
 		o.depends('doh_server', '1');
 
 		o = s.taboption('advanced', form.Flag, 'mdns_lookup', _('Resolve names with mDNS'));
+		o.parse = preserveDefault.bind(o, o.parse);
 		o.default = o.disabled;
 
 		// Support IPV6;
@@ -676,12 +688,14 @@ return view.extend({
 			['audit_log_output_mode', _('Audit log output')]
 		]) {
 			o = s.taboption('custom', form.ListValue, option, title);
+			o.parse = preserveDefault.bind(o, o.parse);
 			o.default = 'file';
 			o.value('file', _('File'));
 			o.value('syslog', _('System log'));
 		}
 
 		o = s.taboption('custom', form.Flag, 'enable_audit_log', _('Enable audit log'));
+		o.parse = preserveDefault.bind(o, o.parse);
 		o.default = o.disabled;
 
 		o = s.taboption('custom', form.Value, 'audit_log_file', _('Audit log file'));
